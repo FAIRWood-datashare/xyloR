@@ -38,9 +38,9 @@ ui <- shiny::fluidPage(
   htmltools::includeCSS("www/custom_styles.css"),
   htmltools::includeScript("www/custom_scripts.js"),
   shinyjs::useShinyjs(),
-  shiny::titlePanel("Welcome to the GloboXylo data collector"),
+  shiny::titlePanel("Welcome to the FAIRWood data collector"),
   htmltools::tags$div(
-    "This application allows you to prepare your GloboXylo data efficiently. ",
+    "This application allows you to prepare your FAIRWood data efficiently. ",
     "Get the template, upload your data, visualize the structure, validate the requirement ",
     "and export results easily. Follow the instructions below to be guided along the process.",
     style = "font-size:16px; color:#666; margin-bottom:20px;"
