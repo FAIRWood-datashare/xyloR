@@ -567,179 +567,314 @@ mod_tab2_server <- function(id, out_tab1) {
     
     
     # ============================================================================
-    # CARD 2.4: Hierarchical plotting from metadata (sunburst plot)
+    # CARD 2.4: Hierarchical plotting
     # ============================================================================
     
-    df_hierarchy_reactive <- reactive({
+    # Prepare unique sample records from the observation file
+    df_samples_reactive <- shiny::reactive({
+      
       shiny::req(input$meta_file$datapath)
-      meta_file_data <- input$meta_file$datapath
+      shiny::req(out_tab1$obs_file()$datapath)
       
-      sheet_names <- setdiff(
-        readxl::excel_sheets(meta_file_data),
-        c("instructions", "DropList", "ListOfVariables")
+      obs_file <- out_tab1$obs_file()$datapath
+      
+      # Read the observation worksheet and remove template rows
+      df_obs <- readxl::read_excel(
+        obs_file,
+        sheet = "Xylo_obs_data"
+      )[-seq_len(6), ]
+      
+      # Required hierarchical variables
+      required_cols <- c(
+        "network_label",
+        "site_label",
+        "plot_label",
+        "tree_label",
+        "sample_date",
+        "sample_id"
       )
       
-      sheet_data <- setNames(
-        lapply(sheet_names, function(sheet) readxl::read_excel(meta_file_data, sheet)[-1:-6,]),
-        sheet_names
+      missing_cols <- setdiff(required_cols, names(df_obs))
+      
+      shiny::validate(
+        shiny::need(
+          length(missing_cols) == 0,
+          paste(
+            "Missing observation variables:",
+            paste(missing_cols, collapse = ", ")
+          )
+        )
       )
       
-      sheet_data[["sample"]]$sample_date <- as.Date(as.numeric(sheet_data[["sample"]]$sample_date), origin = "1899-12-30")
-      
-      df_joined <- dplyr::left_join(
-        sheet_data[["sample"]], 
-        sheet_data[["tree"]], 
-        by = "tree_label", relationship = "many-to-many"
-      ) %>%
-        dplyr::left_join(
-          sheet_data[["site"]], 
-          by = "site_label", relationship = "many-to-many"
+      df_obs %>%
+        dplyr::select(dplyr::all_of(required_cols)) %>%
+        dplyr::filter(
+          !is.na(tree_label),
+          !is.na(sample_date)
         ) %>%
+        dplyr::distinct() %>%
         dplyr::mutate(
-          # Clean plot label
-          plot_label_clean = dplyr::coalesce(plot_label.x, plot_label.y),
           
-          # Extract year
-          year = lubridate::year(sample_date),
-          
-          # Ensure network_label exists
-          network_label = dplyr::coalesce(network_label, site_label),
-          
-          # Site-level full ID: add "_site" if site == network
-          site_label_full = if_else(
-            site_label == network_label | is.na(site_label),
-            paste0(network_label, "_site"),
-            paste0(network_label, "__", site_label)
+          # Standardize labels
+          dplyr::across(
+            c(network_label, site_label, plot_label, tree_label),
+            ~ dplyr::na_if(trimws(as.character(.x)), "")
           ),
           
-          # Plot-level full ID: add "_plot" if plot == site
-          plot_label_full = if_else(
-            is.na(plot_label_clean) | plot_label_clean == site_label,
-            paste0(site_label_full, "_plot"),
-            paste0(site_label_full, "__", plot_label_clean)
+          # Handle missing hierarchical levels
+          network_label = dplyr::coalesce(
+            network_label, site_label, "Unknown network"
           ),
           
-          # Tree-level full ID
-          tree_label_full = paste0(plot_label_full, "__", tree_label),
+          site_label = dplyr::coalesce(
+            site_label, "Unknown site"
+          ),
           
-          # Year and sample-level IDs
-          year_label   = paste0(tree_label_full, "__", year),
-          sample_label = paste0(year_label, "__", sample_id)
-        )
+          plot_label = dplyr::coalesce(
+            plot_label, "Unknown plot"
+          ),
+          
+          # Unique hierarchical identifiers
+          network_uid = network_label,
+          
+          site_uid = paste(
+            network_uid,
+            site_label,
+            sep = "__"
+          ),
+          
+          plot_uid = paste(
+            site_uid,
+            plot_label,
+            sep = "__"
+          ),
+          
+          tree_uid = paste(
+            plot_uid,
+            tree_label,
+            sep = "__"
+          ),
+          
+          # Sampling year
+          sample_date = as.Date(
+            suppressWarnings(as.numeric(sample_date)),
+            origin = "1899-12-30"
+          ),
+          
+          year = lubridate::year(sample_date)
+          
+        ) %>%
+        dplyr::distinct()
       
-      # Tree-level
-      df_tree <- df_joined %>%
-        count(tree_label_full, plot_label_full, name = "value") %>%
-        rename(id = tree_label_full, parent = plot_label_full)
+    })
+    
+    
+    # Aggregate samples at each hierarchical level
+    df_hierarchy_reactive <- shiny::reactive({
       
-      # Plot-level
-      df_plot <- df_joined %>%
-        distinct(plot_label_full, site_label_full) %>%
-        count(plot_label_full, site_label_full, name = "value") %>%
-        rename(id = plot_label_full, parent = site_label_full)
+      df_samples <- df_samples_reactive()
       
-      # Site-level
-      df_site <- df_joined %>%
-        distinct(site_label_full, network_label) %>%
-        count(site_label_full, network_label, name = "value") %>%
-        rename(id = site_label_full, parent = network_label)
-      
-      # Network-level
-      df_network <- df_joined %>%
-        distinct(network_label) %>%
-        mutate(
-          id = network_label,
+      # Network level
+      df_network <- df_samples %>%
+        dplyr::group_by(network_uid, network_label) %>%
+        dplyr::summarise(
+          value = dplyr::n(),
+          .groups = "drop"
+        ) %>%
+        dplyr::transmute(
+          id = network_uid,
           parent = "",
-          value = 1
+          label = network_label,
+          level = "network",
+          value = value
         )
       
-      # Combine hierarchy
-      df_hierarchy <- bind_rows(df_network, df_site, df_plot, df_tree) %>%
-        distinct(id, parent, value) %>%
-        arrange(parent, id) %>%
-        mutate(
-          label = sub(".*__", "", id),
-          text  = paste0(label, " (", value, ")")
+      # Site level
+      df_site <- df_samples %>%
+        dplyr::group_by(site_uid, network_uid, site_label) %>%
+        dplyr::summarise(
+          value = dplyr::n(),
+          .groups = "drop"
+        ) %>%
+        dplyr::transmute(
+          id = site_uid,
+          parent = network_uid,
+          label = site_label,
+          level = "site",
+          value = value
         )
+      
+      # Plot level
+      df_plot <- df_samples %>%
+        dplyr::group_by(plot_uid, site_uid, plot_label) %>%
+        dplyr::summarise(
+          value = dplyr::n(),
+          .groups = "drop"
+        ) %>%
+        dplyr::transmute(
+          id = plot_uid,
+          parent = site_uid,
+          label = plot_label,
+          level = "plot",
+          value = value
+        )
+      
+      # Tree level
+      df_tree <- df_samples %>%
+        dplyr::group_by(tree_uid, plot_uid, tree_label) %>%
+        dplyr::summarise(
+          value = dplyr::n(),
+          .groups = "drop"
+        ) %>%
+        dplyr::transmute(
+          id = tree_uid,
+          parent = plot_uid,
+          label = tree_label,
+          level = "tree",
+          value = value
+        )
+      
+      # Combine hierarchical levels
+      dplyr::bind_rows(
+        df_network,
+        df_site,
+        df_plot,
+        df_tree
+      ) %>%
+        dplyr::mutate(
+          text = paste0(label, " (", value, ")")
+        )
+      
     })
     
     
     
     # Render the sunburst plot
     output$hierarchical_structure <- plotly::renderPlotly({
+      
       df_hierarchy <- df_hierarchy_reactive()
+      
       plotly::plot_ly(
-        data = df_hierarchy, 
-        ids = ~id, 
-        labels = ~text, 
-        parents = ~parent, 
-        values = ~value, 
+        data = df_hierarchy,
+        ids = ~id,
+        labels = ~text,
+        parents = ~parent,
+        values = ~value,
         type = "sunburst",
-        source = "sunburst_selection"
+        branchvalues = "total",
+        source = "sunburst_selection",
+        hovertemplate = paste0(
+          "%{label}",
+          "<br>Samples: %{value}",
+          "<extra></extra>"
+        )
       ) %>%
-        plotly::layout(paper_bgcolor = "#1E1E1E")
-    })
-    
+        plotly::layout(
+          paper_bgcolor = "#1E1E1E"
+        )
+      
+    })    
     
     # ============================================================================
-    # CARD 2.4: View data table
+    # View hierarchical data table
     # ============================================================================
     
-    # Render the summary table based on selection
     output$meta_table <- DT::renderDataTable({
-      shiny::req(input$meta_file$datapath)
       
-      # Load the meta file
-      meta_file <- input$meta_file$datapath
-      sheet_names <- setdiff(readxl::excel_sheets(meta_file), c("instructions", "DropList", "ListOfVariables"))
-      sheet_data <- setNames(lapply(sheet_names, function(sheet) readxl::read_excel(meta_file, sheet = sheet)[-1:-6,]), sheet_names)
+      df_samples <- df_samples_reactive()
       
-      # Join sample, tree, and site data and group by relevant columns
-      df_joined <- dplyr::left_join(sheet_data[["sample"]], sheet_data[["tree"]], by = "tree_label") %>%
-        dplyr::left_join(sheet_data[["site"]], by = c("site_label", "plot_label")) %>%
-        dplyr::group_by(network_label, site_label, plot_label, tree_label, year = lubridate::year(as.Date(as.numeric(sample_date), origin = "1899-12-30")), sample_id) %>%
-        dplyr::summarise(n = dplyr::n(), .groups = "drop")  # Ensure correct summarization
+      # Capture selection from sunburst
+      selection <- plotly::event_data(
+        "plotly_click",
+        source = "sunburst_selection"
+      )
       
-      # Capture selection from sunburst plot
-      selection <- plotly::event_data("plotly_click", source = "sunburst_selection")
-      
-      # Filter data based on selection
+      # Filter using the complete hierarchical identifier
       if (!is.null(selection)) {
-        point_number <- selection$pointNumber
-        df_hierarchy <- df_hierarchy_reactive()  # Access the reactive df_hierarchy
-        selected_row <- df_hierarchy[point_number + 1, ]  # Adding 1 because point Number is 0-based
         
-        # Split the 'id' of the selected row into components
-        site_label_split <- strsplit(as.character(selected_row$id), "__")[[1]][2]  # Site label (2nd element)
-        plot_label_split <- strsplit(as.character(selected_row$id), "__")[[1]][3]  # Plot label (3rd element)
-        tree_label_split <- strsplit(as.character(selected_row$id), "__")[[1]][4]  # Tree label (4th element)
+        df_hierarchy <- df_hierarchy_reactive()
         
-        # Filter df_joined based on selected row in df_hierarchy
-        df_joined <- df_joined %>%
-          dplyr::filter(
-            (is.na(site_label_split) | site_label == site_label_split) &
-              (is.na(plot_label_split) | plot_label == plot_label_split) &
-              (is.na(tree_label_split) | tree_label == tree_label_split)
+        selected_id <- selection$id
+        
+        if (is.null(selected_id)) {
+          
+          selected_id <- df_hierarchy$id[
+            selection$pointNumber + 1
+          ]
+          
+        }
+        
+        selected_row <- df_hierarchy %>%
+          dplyr::filter(id == selected_id)
+        
+        if (nrow(selected_row) == 1) {
+          
+          selected_level <- selected_row$level
+          
+          uid_column <- switch(
+            selected_level,
+            network = "network_uid",
+            site = "site_uid",
+            plot = "plot_uid",
+            tree = "tree_uid"
           )
+          
+          if (!is.null(uid_column)) {
+            
+            df_samples <- df_samples %>%
+              dplyr::filter(
+                .data[[uid_column]] == selected_id
+              )
+            
+          }
+          
+        }
+        
       }
       
-      # Render the table with filtered data
+      # Prepare table for display
+      df_display <- df_samples %>%
+        dplyr::group_by(
+          network_label,
+          site_label,
+          plot_label,
+          tree_label,
+          year,
+          sample_id
+        ) %>%
+        dplyr::summarise(
+          n = dplyr::n(),
+          .groups = "drop"
+        ) %>%
+        dplyr::arrange(
+          network_label,
+          site_label,
+          plot_label,
+          tree_label,
+          year,
+          sample_id
+        )
+      
       DT::datatable(
-        df_joined,
+        df_display,
         options = list(
           paging = TRUE,
           searching = TRUE,
           autoWidth = TRUE,
-          dom = 'Blfrtip',  # Show table (no search/pagination)
+          dom = "Blfrtip",
           scrollX = FALSE,
           scrollY = TRUE,
           columnDefs = list(
-            list(className = 'dt-center', targets = "_all")  # Center-align all columns
+            list(
+              className = "dt-center",
+              targets = "_all"
+            )
           )
         ),
         filter = "top",
-        class = "table-dark"  # Apply dark theme
+        class = "table-dark"
       )
+      
     })
     
     return(
