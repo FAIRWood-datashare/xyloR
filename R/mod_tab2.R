@@ -832,15 +832,13 @@ mod_tab2_server <- function(id, out_tab1) {
         
       }
       
-      # Prepare table for display
+      # Prepare table for display at tree level
       df_display <- df_samples %>%
         dplyr::group_by(
           network_label,
           site_label,
           plot_label,
-          tree_label,
-          year,
-          sample_id
+          tree_label
         ) %>%
         dplyr::summarise(
           n = dplyr::n(),
@@ -850,9 +848,7 @@ mod_tab2_server <- function(id, out_tab1) {
           network_label,
           site_label,
           plot_label,
-          tree_label,
-          year,
-          sample_id
+          tree_label
         )
       
       DT::datatable(
